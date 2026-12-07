@@ -113,6 +113,17 @@ the existing widgets and the conversation (deferred with
 `theme_utils.defer_restyle`, never inside Qt's repolish). **Use `_style()`,
 not `setStyleSheet()`, and add any new light colour to `_DARK_COLOURS`.**
 
+## Formulas in replies
+
+The model writes formulas in LaTeX (`\( f_c = \frac{1}{2\pi RC} \)`), which
+`QTextBrowser` cannot typeset. `_render_inline()` first replaces every
+`\(…\)`, `\[…\]`, `$$…$$` and LaTeX-looking `$…$` with readable HTML from
+`_latex_to_html()` (Greek letters and operators as Unicode, `\frac` as `a/b`,
+`^`/`_` as `<sup>`/`<sub>`), so their `_` and `^` never reach the markdown
+rules. Underscore and single-star emphasis only apply at word edges, so
+`V_out`, `R_1` and `I * R * t` are shown as written. Code blocks are not
+touched.
+
 ## Models
 
 `REQUIRED_MODELS` in `chatbot_thread.py` is the single list of models the

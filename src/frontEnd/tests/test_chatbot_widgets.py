@@ -373,3 +373,72 @@ def test_manual_sources_survive_a_rebuild_and_a_saved_session(chat_gui):
     viewer.deleteLater()
 
     assert "From the eSim manual: 5.1.5 Hotkeys" in shown
+
+
+# Replies as qwen2.5:3b writes them for circuit questions.
+RC_REPLY = (r"- The cutoff frequency (\( f_c \)) is \( f_c = \frac{1}{2\pi RC} \)."
+            "\n"
+            r"- So \( f_c = \frac{1}{2\pi \times 1000 \times 1 \times 10^{-6}} "
+            r"\approx 159.2Hz \).")
+OPAMP_REPLY = (r"The gain is \( G = -\frac{R_f}{R_i} \), where \( R_f \) is the "
+               r"feedback resistor and \( R_i \) is the input resistor.")
+
+
+def test_formulas_in_replies_are_shown_as_readable_text():
+    from frontEnd import Chatbot
+
+    html = Chatbot._render_markdown(RC_REPLY)
+
+    assert "f<sub>c</sub> = 1/(2πRC)" in html
+    assert "1/(2π × 1000 × 1 × 10<sup>-6</sup>) ≈ 159.2Hz" in html
+    assert "\\" not in html
+
+
+def test_subscripts_in_formulas_do_not_turn_the_reply_italic():
+    from frontEnd import Chatbot
+
+    html = Chatbot._render_markdown(OPAMP_REPLY)
+
+    assert "G = -R<sub>f</sub>/R<sub>i</sub>" in html
+    assert "<i>" not in html
+
+
+def test_latex_symbols_roots_and_units():
+    from frontEnd import Chatbot
+
+    html = Chatbot._render_inline(
+        r"\[ \tau = RC \], \( 45^\circ \), \( \sqrt{R^2 + X_L^2} \), "
+        r"\( 10\,\text{k}\Omega \), \( \text{gain in dB} = 20 \log_{10}(A) \)")
+
+    assert html == ("τ = RC, 45°, √(R<sup>2</sup> + X<sub>L</sub><sup>2</sup>), "
+                    "10 kΩ, gain in dB = 20 log<sub>10</sub>(A)")
+
+
+def test_plain_text_that_looks_like_markdown_is_left_alone():
+    from frontEnd import Chatbot
+
+    html = Chatbot._render_inline(
+        "Use V_out and R_1, P = I * R * t, costs $5 and $10, "
+        "*emphasis* and _this_ and **bold**")
+
+    assert "V_out and R_1, P = I * R * t, costs $5 and $10" in html
+    assert "<i>emphasis</i> and <i>this</i> and <b>bold</b>" in html
+
+
+def test_latex_in_code_blocks_is_not_converted():
+    from frontEnd import Chatbot
+
+    html = Chatbot._render_markdown("```\n\\frac{1}{2}\n```")
+
+    assert "\\frac{1}{2}" in html
+
+
+def test_formula_cut_off_at_the_end_of_a_reply_is_still_converted():
+    from frontEnd import Chatbot
+
+    # A reply that hit its token limit inside a formula (seen with qwen2.5:3b).
+    html = Chatbot._render_markdown(
+        "- \\( f_c = \\frac{1}{2\\pi \\times 1000} \\)\n- \\( f_c = \\frac{1}{2\\pi \\times 1} \\")
+
+    assert "f<sub>c</sub> = 1/(2π × 1000)" in html
+    assert "\\" not in html

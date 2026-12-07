@@ -182,10 +182,157 @@ def _typing_bubble(frame=0):
     )
 
 
+# ── Maths in replies ──────────────────────────────────────────────────────────
+# The model writes formulas in LaTeX (\( f_c = \frac{1}{2\pi RC} \)), which the
+# chat display cannot typeset. They are turned into plain text with real
+# sub- and superscripts: f<sub>c</sub> = 1/(2πRC).
+
+_LATEX_SYMBOLS = {
+    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "Delta": "Δ",
+    "epsilon": "ε", "varepsilon": "ε", "theta": "θ", "lambda": "λ",
+    "mu": "μ", "pi": "π", "rho": "ρ", "sigma": "σ", "Sigma": "Σ",
+    "tau": "τ", "phi": "φ", "varphi": "φ", "omega": "ω", "Omega": "Ω",
+    "times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓",
+    "approx": "≈", "neq": "≠", "ne": "≠", "leq": "≤", "le": "≤",
+    "geq": "≥", "ge": "≥", "ll": "≪", "gg": "≫", "propto": "∝",
+    "infty": "∞", "to": "→", "rightarrow": "→", "Rightarrow": "⇒",
+    "leftarrow": "←", "sum": "Σ", "int": "∫", "partial": "∂",
+    "angle": "∠", "circ": "°", "degree": "°", "parallel": "∥",
+    "ohm": "Ω",
+}
+# Function names keep their spaces: 20 log x, not 20logx.
+_LATEX_SYMBOLS.update({name: f"\x01{name}\x01" for name in
+                       ("log", "ln", "sin", "cos", "tan", "exp", "max", "min")})
+# Commands that only change spacing or bracket size. \x01 is a space that
+# is kept; other spaces between symbols are dropped, as LaTeX does.
+_LATEX_SPACING = {",": "\x01", ";": "\x01", ":": "\x01", "!": "",
+                  "quad": "\x01", "qquad": "\x01", " ": "\x01",
+                  "left": "", "right": "",
+                  "displaystyle": "", "big": "", "Big": ""}
+# Commands whose argument is shown as it is.
+_LATEX_TEXT = {"text", "mathrm", "mathit", "mathbf", "textbf", "textit",
+               "operatorname", "mathsf", "boldsymbol", "vec", "overline"}
+_LATEX_COMMAND = re.compile(r"\\([A-Za-z]+|[,;:! ])")
+
+
+def _brace_group(s, i):
+    """Return (content, end) of the {...} group starting at s[i], or None."""
+    if i >= len(s) or s[i] != "{":
+        return None
+    depth = 0
+    for j in range(i, len(s)):
+        if s[j] == "{":
+            depth += 1
+        elif s[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j + 1
+    return None
+
+
+def _grouped(text):
+    """Bracket a fraction part unless it is a number or one symbol (R<sub>f</sub>)."""
+    if re.fullmatch(r"\d+(\.\d+)?|[^\W\d_](<(sub|sup)>[^<]*</\3>)*", text):
+        return text
+    return f"({text})"
+
+
+def _latex_to_html(expr):
+    """Turn one LaTeX formula (already HTML-escaped) into readable HTML."""
+    text = re.sub(r"\x01+(?=<su[bp]>|\()", "", _latex(expr))
+    return re.sub(r" {2,}", " ", text.replace("\x01", " ")).strip()
+
+
+def _latex(expr):
+    out = []
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if ch == "\\":
+            m = _LATEX_COMMAND.match(expr, i)
+            if not m:  # \\ line break, or a reply cut off after a backslash
+                i += 1
+                continue
+            name, i = m.group(1), m.end()
+            if name == "frac" or name in ("dfrac", "tfrac"):
+                num = _brace_group(expr, i)
+                den = num and _brace_group(expr, num[1])
+                if num and den:
+                    out.append(f"{_grouped(_latex(num[0]))}/"
+                               f"{_grouped(_latex(den[0]))}")
+                    i = den[1]
+                continue
+            if name == "sqrt":
+                arg = _brace_group(expr, i)
+                if arg:
+                    out.append(f"√{_grouped(_latex(arg[0]))}")
+                    i = arg[1]
+                else:
+                    out.append("√")
+                continue
+            if name in _LATEX_TEXT:
+                arg = _brace_group(expr, i)
+                if arg:
+                    out.append(_latex(arg[0].replace(" ", "\x01")))
+                    i = arg[1]
+                continue
+            if name in _LATEX_SPACING:
+                out.append(_LATEX_SPACING[name])
+            else:
+                out.append(_LATEX_SYMBOLS.get(name, name))
+            continue
+        elif ch in "^_":
+            tag = "sup" if ch == "^" else "sub"
+            arg = _brace_group(expr, i + 1)
+            if arg:
+                inner, i = _latex(arg[0]), arg[1]
+            elif expr[i + 1:i + 2] == "\\":
+                m = _LATEX_COMMAND.match(expr, i + 1)
+                inner = _latex(m.group(0)) if m else ""
+                i = m.end() if m else i + 1
+            else:
+                inner, i = expr[i + 1:i + 2], i + 2
+            # x^\circ is a degree sign, not a raised circle.
+            out.append("°" if (tag == "sup" and inner == "°")
+                       else f"<{tag}>{inner}</{tag}>")
+            continue
+        elif ch in "{}":
+            pass
+        else:
+            out.append(ch)
+        i += 1
+    # 2 \pi f C is 2πfC; spaces around operators (I × R) stay.
+    text = re.sub(r"(?<=[\w>]) +(?=[\w<])", "", "".join(out))
+    return re.sub(r" {2,}", " ", text).strip()
+
+
+_MATH = re.compile(
+    # A reply cut off at its token limit can end inside an unclosed \( or \[.
+    r"\\\((.+?)(?:\\\)|\Z)"     # \( ... \)
+    r"|\\\[(.+?)(?:\\\]|\Z)"    # \[ ... \]
+    r"|\$\$(.+?)\$\$"           # $$ ... $$
+    # $ ... $ only when it holds LaTeX, so "$5 and $10" stays as it is.
+    r"|\$(?=\S)([^$\n]*?[\\^_][^$\n]*?)(?<=\S)\$",
+    re.DOTALL,
+)
+
+
+def _render_math(text, keep):
+    """Replace each formula in `text` by a placeholder; `keep` collects its HTML."""
+    def store(match):
+        expr = next(g for g in match.groups() if g is not None)
+        keep.append(_latex_to_html(expr))
+        return f"\x00{len(keep) - 1}\x00"
+    return _MATH.sub(store, text)
+
+
 # ── Markdown renderer ─────────────────────────────────────────────────────────
 
 def _render_inline(text):
     text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    # Formulas first, so their _ and ^ are not read as markdown.
+    formulas = []
+    text = _render_math(text, formulas)
 
     def _render_headings(t):
         lines = t.split('\n')
@@ -207,9 +354,12 @@ def _render_inline(text):
     text = _render_headings(text)
 
     text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
-    text = re.sub(r'__(.*?)__',     r'<b>\1</b>', text)
-    text = re.sub(r'\*(.*?)\*', r'<i>\1</i>', text)
-    text = re.sub(r'_(.*?)_',   r'<i>\1</i>', text)
+    # Underscores only mark emphasis at word edges: V_out and R_1 stay as written.
+    text = re.sub(r'(?<!\w)__(\S.*?)__(?!\w)', r'<b>\1</b>', text)
+    # A * between spaces is multiplication (I * R * t), not emphasis.
+    text = re.sub(r'(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])',
+                  r'<i>\1</i>', text)
+    text = re.sub(r'(?<!\w)_(\S.*?)_(?!\w)', r'<i>\1</i>', text)
     text = re.sub(
         r'`([^`]+)`',
         r'<span style="font-family:Consolas,monospace;background-color:#e8ecf0;'
@@ -222,7 +372,7 @@ def _render_inline(text):
         text
     )
     text = text.replace('\n', '<br>')
-    return text
+    return re.sub(r'\x00(\d+)\x00', lambda m: formulas[int(m.group(1))], text)
 
 
 def _render_markdown(text):
